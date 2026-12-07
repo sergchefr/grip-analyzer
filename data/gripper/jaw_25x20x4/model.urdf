@@ -1,0 +1,28 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="jaw_25x20x4">
+  <link name="part">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="0.00015" />
+      <inertia ixx="1.28125e-08" ixy="2.91433543964e-27" ixz="9.99200722163e-28" iyy="5.2e-09" iyz="1.2490009027e-26" izz="8.0125e-09" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="visual.obj" />
+      </geometry>
+      <material name="green">
+        <color rgba="0.15 0.8 0.2 1" />
+      </material>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="prism_000.obj" />
+      </geometry>
+    </collision>
+    <collision>
+      <geometry>
+        <mesh filename="prism_001.obj" />
+      </geometry>
+    </collision>
+  </link>
+</robot>
