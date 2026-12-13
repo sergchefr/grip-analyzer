@@ -1,0 +1,18 @@
+{
+  "model": "BinaryLogisticRegression",
+  "metric": "precision_success",
+  "split": "cv",
+  "value": 0.6472795497185742,
+  "protocol": "leave_one_part_out",
+  "threshold": 0.5,
+  "parts": 6,
+  "trials": 12457,
+  "tp": 2070,
+  "fp": 1128,
+  "fn": 1380,
+  "tn": 7879,
+  "precision": 0.6472795497185742,
+  "recall": 0.6,
+  "approval_rate": 0.2567231275588023,
+  "accuracy": 0.7986674159107329
+}
