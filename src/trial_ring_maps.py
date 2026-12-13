@@ -12,14 +12,18 @@ from .grasp_section_map import section_loops, _section_patch
 
 
 def plot_trial_ring_maps(trials, part_id, root='.', *, metric=None, metric_label=None,
-                         failure_color='#aaaaaa'):
+                         failure_color='#aaaaaa', minimum_metric=False, score_extreme=None):
     """Return (figure, minima) for one part, with one panel per signed offset.
 
     Angle = grasp_axis_part_deg in the fixed part frame, modulo 180 degrees.
     By default colour is the minimum successful force. With metric, colour is
     the median measured value among successes tied at that minimum force.
+    With minimum_metric=True, use the minimum over all successful trials.
+    For a score on [0, 1], score_extreme='min' or 'max' includes failures.
     Untested directions stay blank.
     """
+    if score_extreme not in (None, 'min', 'max') or (score_extreme and metric is None):
+        raise ValueError('score_extreme requires a metric and must be min or max')
     data = trials.loc[trials['part_id'].eq(part_id)].copy()
     if data.empty:
         raise ValueError(f'No trials for {part_id}')
@@ -43,13 +47,23 @@ def plot_trial_ring_maps(trials, part_id, root='.', *, metric=None, metric_label
         low, high = data.force_n.min(), data.force_n.max()
     else:
         keys = ['offset_mm', 'axis_deg']
-        best_force = data.groupby(keys)['successful_force'].transform('min')
-        best = data.loc[data['successful_force'].eq(best_force), keys + [metric]].copy()
+        if score_extreme:
+            eligible = pd.Series(True, index=data.index)
+        elif minimum_metric:
+            eligible = data['successful_force'].notna()
+        else:
+            best_force = data.groupby(keys)['successful_force'].transform('min')
+            eligible = data['successful_force'].eq(best_force)
+        best = data.loc[eligible, keys + [metric]].copy()
         best['color_value'] = pd.to_numeric(best[metric]).replace([np.inf, -np.inf], np.nan)
-        values = best.groupby(keys, as_index=False)['color_value'].median()
+        grouped = best.groupby(keys, as_index=False)['color_value']
+        if score_extreme:
+            values = grouped.agg(score_extreme)
+        else:
+            values = grouped.min() if minimum_metric else grouped.median()
         minima = minima.merge(values, on=keys, how='left')
         measured = minima['color_value'].dropna()
-        low, high = (measured.min(), measured.max()) if not measured.empty else (0, 1)
+        low, high = (0, 1) if score_extreme or measured.empty else (measured.min(), measured.max())
         color_label = metric_label or metric
 
     # Separate sections if recorded jaw heights differ. Never silently overlay
@@ -83,7 +97,7 @@ def plot_trial_ring_maps(trials, part_id, root='.', *, metric=None, metric_label
             held = pd.notna(row.minimum_force_n)
             measured = pd.notna(row.color_value)
             color = failure_color
-            if held:
+            if score_extreme or held:
                 color = cmap(norm(row.color_value)) if measured else '#dddddd'
             hatch = None if measured or (not held and failure_color == 'white') else '//'
             for opposite in (0, 180):
@@ -113,11 +127,19 @@ def plot_trial_ring_maps(trials, part_id, root='.', *, metric=None, metric_label
     handles = [Patch(facecolor=failure_color, edgecolor='#666666',
                      hatch=None if failure_color == 'white' else '//',
                      label='Угол испытан, удержания нет')]
-    if metric is not None:
+    if score_extreme:
+        handles = [Patch(facecolor=cmap(norm(0)), label='Балл 0'),
+                   Patch(facecolor='#dddddd', hatch='//', label='Измерение отсутствует')]
+    elif metric is not None:
         handles.append(Patch(facecolor='#dddddd', hatch='//', label='Удержана, измерение отсутствует'))
     legend_ax.legend(handles=handles, loc='lower center')
+    description = 'Минимум по переданным опытам.'
+    if score_extreme:
+        description = ('Минимум балла по всем испытаниям.' if score_extreme == 'min' else
+                       'Максимум балла по всем испытаниям.')
+    elif metric is not None:
+        description = ('Минимум метрики среди удержаний.' if minimum_metric else
+                       'Метрика при минимальном успешном усилии.')
     figure.supxlabel('0° вдоль X детали, 90° вдоль Y. Секторы повторяются через 180°.\n'
-                       'Пробел — направление не испытано. ' +
-                       ('Минимум по переданным опытам.' if metric is None else
-                        'Метрика при минимальном успешном усилии.'))
+                       'Пробел — направление не испытано. ' + description)
     return figure, minima
