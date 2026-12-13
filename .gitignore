@@ -7,6 +7,28 @@ venv/
 .env
 .DS_Store
 
-# Большие данные не храните в git: положите в data/README.md ссылку и инструкцию по загрузке
+# Версионируем только исходную CAD-геометрию, готовые модели и основной датасет.
 data/*
 !data/README.md
+!data/cad/
+data/cad/**
+!data/cad/**/
+!data/cad/**/*.step
+!data/cad/**/*.stp
+!data/models_pla50/
+data/models_pla50/**
+!data/models_pla50/**/
+!data/models_pla50/**/*.urdf
+!data/models_pla50/**/*.obj
+!data/gripper/
+data/gripper/**
+!data/gripper/**/
+!data/gripper/**/*.urdf
+!data/gripper/**/*.obj
+!data/processed/
+data/processed/*
+!data/processed/grasp_trials.csv
+
+# Служебные результаты, таблицы и картинки пересоздаются из основного датасета.
+results/*
+!results/.gitkeep
