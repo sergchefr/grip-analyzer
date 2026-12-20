@@ -27,7 +27,6 @@ data/gripper/**
 !data/gripper/**/*.obj
 !data/processed/
 data/processed/*
-!data/processed/grasp_trials.csv
 
 # Служебные результаты, таблицы и картинки пересоздаются из основного датасета.
 results/*
