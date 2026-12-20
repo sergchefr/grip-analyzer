@@ -2,7 +2,6 @@
 
 import json
 import warnings
-from itertools import combinations
 from time import perf_counter
 
 import numpy as np
@@ -16,12 +15,12 @@ from sklearn.metrics import (
     average_precision_score, brier_score_loss, confusion_matrix, fbeta_score,
     log_loss, precision_score, recall_score, roc_auc_score,
 )
-from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBClassifier
 
 from src import engineered_dataset as migration
+from src.trial_dataset import complete_run_trials, load_trial_dataset, part_folds
 
 FEATURES = migration.FEATURE_COLUMNS
 KEYS = migration.KEY_COLUMNS
@@ -50,9 +49,10 @@ COMPLEXITY = {
     "ExtraTrees": ("max_depth", [2, 4, 8, 16, None]),
 }
 METRICS = ["AP", "LogLoss", "Brier"]
+HISTORICAL_PARTS = {f"part_{number:02d}" for number in range(1, 7)}
 
 
-def audit_dataset(data_dir, batch):
+def audit_dataset(data_dir, batches=None):
     limits = dict(closing=migration.max_rotation_closing_deg,
                   lift_hold=migration.max_rotation_lift_hold_deg,
                   sag=migration.max_sag_mm, shift=migration.max_shift_closing_xy_mm)
@@ -69,13 +69,21 @@ def audit_dataset(data_dir, batch):
     assert data[FEATURES].shape[1] == len(set(FEATURES)) == 38
     print(f"Полный файл: {len(data):,} опытов, {data.success_raw.sum()} удержаний, "
           f"{data.success.sum()} успехов")
-    data = data.loc[data.run_id.str.split("/").str[0].eq(batch)].reset_index(drop=True)
-    assert len(data) == 12096 and data.part_id.nunique() == 6
-    assert data[[*POSE, FORCE]].notna().all().all() and data[FORCE].gt(0).all()
-    assert not data.duplicated(["part_id", *POSE, FORCE]).any()
-    assert data.groupby(["part_id", *POSE])[FORCE].size().eq(14).all()
-    assert data.groupby("part_id")[FORCE].nunique().eq(14).all()
-    assert data.groupby("part_id").size().eq(2016).all()
+    trials = load_trial_dataset(data_dir / "grasp_trials.csv")
+    if batches is not None:
+        batches = [batches] if isinstance(batches, str) else list(batches)
+        unknown = set(batches) - set(trials.batch_id)
+        if unknown:
+            raise ValueError(f"Unknown batches: {sorted(unknown)}")
+        trials = trials.loc[trials.batch_id.isin(batches)]
+    keys, incomplete = complete_run_trials(trials)
+    if incomplete:
+        print(f"Неполные серии сохранены в CSV и пропущены при оценке: {', '.join(incomplete)}")
+    data = keys.merge(data, on=KEYS, how="left", validate="one_to_one", indicator=True)
+    if not data.pop("_merge").eq("both").all():
+        raise ValueError("Rebuild merged and engineered for all complete simulation runs")
+    if data.part_id.nunique() < 3 or not data[[*POSE, FORCE]].notna().all().all() or not data[FORCE].gt(0).all():
+        raise ValueError("Evaluation needs at least three parts, valid poses and positive forces")
     poses = data.groupby(["part_id", *POSE]).success.max().groupby(level=0).sum()
     balance = data.groupby("part_id").success.agg(trials="size", successes="sum", rate="mean")
     balance["failures"] = balance.trials - balance.successes
@@ -88,9 +96,6 @@ def _fit(model, weighted, train, seed, threads, overrides=None):
     y = train.success
     if y.nunique() != 2:
         raise ValueError(f"Training set needs both classes: {train.part_id.unique()}")
-    empty = train[FEATURES].columns[train[FEATURES].isna().all()].tolist()
-    if empty:
-        raise ValueError(f"Training features entirely missing: {empty}")
     if model in ("RandomForest", "ExtraTrees", "XGBoost"):
         params["n_jobs"] = threads
     if model == "CatBoost":
@@ -102,7 +107,7 @@ def _fit(model, weighted, train, seed, threads, overrides=None):
             params["auto_class_weights"] = "Balanced"
         else:
             params["class_weight"] = "balanced_subsample" if model == "RandomForest" else "balanced"
-    steps = [SimpleImputer(strategy="median")]
+    steps = [SimpleImputer(strategy="median", keep_empty_features=True)]
     if model == "LogisticRegression":
         steps.append(StandardScaler())
     estimator = MODELS[model](**params)
@@ -134,8 +139,8 @@ def _macro_train(train, score):
 def _ranking(features, mode="score"):
     order = ["score", FORCE] if mode == "score" else [FORCE, "score"]
     return features.sort_values(
-        [*order, *POSE, "trial_id"],
-        ascending=([False, True] if mode == "score" else [True, False]) + [True] * 4,
+        [*order, *POSE, "run_id", "trial_id"],
+        ascending=([False, True] if mode == "score" else [True, False]) + [True] * 5,
     )
 
 
@@ -218,69 +223,77 @@ def _curve_row(train, test, train_score, test_score):
 
 
 def run_variant(data, model, weighted, seed, threads, thresholds, iteration_points):
-    """Fit each of the 62 unique training subsets and reuse its predictions."""
+    """Evaluate entire held-out parts with bounded outer and inner splits."""
     meta = dict(model=model, weighted=weighted, variant=f"{model} {'balanced' if weighted else 'plain'}")
-    parts = sorted(data.part_id.unique())
-    folds = {}
-    for n, (train_idx, test_idx) in enumerate(LeaveOneGroupOut().split(data, groups=data.part_id), 1):
-        train_parts = tuple(sorted(data.iloc[train_idx].part_id.unique()))
-        test_part, = data.iloc[test_idx].part_id.unique()
-        assert test_part not in train_parts and len(train_parts) == 5
-        folds[test_part] = (n, train_parts)
-
+    folds = list(part_folds(data.part_id, seed))
+    smallest_train = min(len(train) for train, _ in folds)
+    sizes = sorted({1, smallest_train // 2, smallest_train - 1} - {0})
     learning, complexity, fits, metrics, predictions, actions = [], [], [], [], [], []
-    inner_scores = {}
-    for size in range(1, len(parts)):
-        for subset in combinations(parts, size):
-            train = data.loc[data.part_id.isin(subset)]
-            pipe, fit_s, params, warning = _fit(model, weighted, train, seed, threads)
-            fits.append(meta | dict(train_parts=",".join(subset), fit_s=fit_s,
-                                    parameters=params, convergence_warning=warning))
-            train_score = pipe.predict_proba(train[FEATURES])[:, 1]
-            for other in (part for part in parts if part not in subset):
-                test = data.loc[data.part_id.eq(other)]
-                start = perf_counter()
-                score = pipe.predict_proba(test[FEATURES])[:, 1]
-                predict_s = perf_counter() - start
-                if size == 4:
-                    inner_scores[subset, other] = score
-                if size != 5:
-                    learning.append(meta | _curve_row(train, test, train_score, score)
-                                    | dict(train_part_count=size))
-                    continue
-                fold, expected = folds[other]
-                assert subset == expected
-                inner = []
-                for held_out in subset:
-                    combination = tuple(part for part in subset if part != held_out)
-                    block = data.loc[data.part_id.eq(held_out)]
-                    inner.append((block, _policy_candidates(block, inner_scores[combination, held_out])))
-                tau, tau_reason = _tune_tau(inner, thresholds)
-                candidates = _policy_candidates(test, score)
-                primary, fallback = _choose(candidates, tau)
-                control = candidates[0].iloc[0]
-                for rule, chosen, used_fallback in (("max_score", control, False),
-                                                    ("min_force", primary, fallback)):
-                    actions.append(
-                        meta | dict(fold=fold, rule=rule, tau=tau, fallback=used_fallback,
-                                    fallback_reason=(tau_reason or "no_candidate_above_tau") if used_fallback else "")
-                        | chosen.to_dict() | _evaluate_action(test, chosen)
-                    )
-                ranked = candidates[0].assign(rank=np.arange(1, len(test) + 1))
-                prediction = ranked.join(test[AUDIT]).rename(columns={"success": "y_true"})
-                predictions.append(prediction.assign(**meta, fold=fold, tau=tau,
-                                                     label_at_05=prediction.score.ge(.5).astype(int)))
-                train_metrics = _probability_metrics(train.success, train_score)
-                metrics.append(meta | dict(fold=fold, part_id=other, train_rows=len(train), test_rows=len(test),
-                                           train_prevalence=train.success.mean(), test_prevalence=test.success.mean(),
-                                           parameters=params, convergence_warning=warning, fit_s=fit_s, predict_s=predict_s)
-                               | {f"train_{k}": v for k, v in train_metrics.items()}
-                               | _external_metrics(test, score))
-                curve = _curve_row(train, test, train_score, score)
-                learning.append(meta | curve | dict(train_part_count=size))
-                complexity.extend(_complexity(model, weighted, train, test, pipe, curve, params, warning,
+
+    for fold, (train_parts, test_parts) in enumerate(folds, 1):
+        train = data.loc[data.part_id.isin(train_parts)]
+        test = data.loc[data.part_id.isin(test_parts)]
+        pipe, fit_s, params, warning = _fit(model, weighted, train, seed, threads)
+        fits.append(meta | dict(fold=fold, train_parts=",".join(train_parts), fit_s=fit_s,
+                                parameters=params, convergence_warning=warning))
+        train_score = pipe.predict_proba(train[FEATURES])[:, 1]
+        train_metrics = _probability_metrics(train.success, train_score)
+        inner = []
+        for inner_train_ids, inner_test_ids in part_folds(train_parts, seed):
+            inner_train = train.loc[train.part_id.isin(inner_train_ids)]
+            if inner_train.success.nunique() != 2:
+                continue
+            inner_pipe, *_ = _fit(model, weighted, inner_train, seed, threads)
+            for _, block in train.loc[train.part_id.isin(inner_test_ids)].groupby("part_id"):
+                score = inner_pipe.predict_proba(block[FEATURES])[:, 1]
+                inner.append((block, _policy_candidates(block, score)))
+        tau, tau_reason = _tune_tau(inner, thresholds) if inner else (None, "no_inner_fits")
+
+        learning_models = []
+        shuffled = np.random.default_rng(seed + fold).permutation(train_parts)
+        for size in sizes:
+            subset = train.loc[train.part_id.isin(shuffled[:size])]
+            if subset.success.nunique() == 2:
+                small, *_ = _fit(model, weighted, subset, seed, threads)
+                learning_models.append((subset, small, small.predict_proba(subset[FEATURES])[:, 1]))
+
+        for part, block in test.groupby("part_id"):
+            start = perf_counter()
+            score = pipe.predict_proba(block[FEATURES])[:, 1]
+            predict_s = perf_counter() - start
+            candidates = _policy_candidates(block, score)
+            primary, fallback = _choose(candidates, tau)
+            for rule, chosen, used_fallback in (("max_score", candidates[0].iloc[0], False),
+                                                ("min_force", primary, fallback)):
+                actions.append(
+                    meta | dict(fold=fold, rule=rule, tau=tau, fallback=used_fallback,
+                                fallback_reason=(tau_reason or "no_candidate_above_tau") if used_fallback else "")
+                    | chosen.to_dict() | _evaluate_action(block, chosen)
+                )
+            ranked = candidates[0].assign(rank=np.arange(1, len(block) + 1))
+            prediction = ranked.join(block[AUDIT]).rename(columns={"success": "y_true"})
+            predictions.append(prediction.assign(**meta, fold=fold, tau=tau,
+                                                 label_at_05=prediction.score.ge(.5).astype(int)))
+            metrics.append(meta | dict(fold=fold, part_id=part, train_rows=len(train), test_rows=len(block),
+                                       train_prevalence=train.success.mean(), test_prevalence=block.success.mean(),
+                                       parameters=params, convergence_warning=warning, fit_s=fit_s, predict_s=predict_s)
+                           | {f"train_{k}": v for k, v in train_metrics.items()}
+                           | _external_metrics(block, score))
+            curve = _curve_row(train, block, train_score, score)
+            learning.append(meta | curve | dict(train_part_count=len(train_parts), full_train=True))
+            for subset, small, small_train_score in learning_models:
+                small_score = small.predict_proba(block[FEATURES])[:, 1]
+                learning.append(meta | _curve_row(subset, block, small_train_score, small_score)
+                                | dict(train_part_count=subset.part_id.nunique(), full_train=False))
+
+        if iteration_points:
+            # Complexity diagnostics use one fixed illustrative part.
+            demo = test.loc[test.part_id.eq("part_01")]
+            if not demo.empty:
+                curve = _curve_row(train, demo, train_score, pipe.predict_proba(demo[FEATURES])[:, 1])
+                complexity.extend(_complexity(model, weighted, train, demo, pipe, curve, params, warning,
                                               seed, threads, iteration_points, meta))
-    assert len(fits) == 62
+
     return {"fits": pd.DataFrame(fits), "learning": pd.DataFrame(learning),
             "complexity": pd.DataFrame(complexity), "fold_metrics": pd.DataFrame(metrics),
             "predictions": pd.concat(predictions, ignore_index=True), "actions": pd.DataFrame(actions)}
@@ -318,10 +331,9 @@ def combine_reports(data, variants):
     predictions, actions = report["predictions"], report["actions"]
     assert not predictions.duplicated(["variant", *KEYS]).any()
     assert predictions.groupby("variant").size().eq(len(data)).all()
-    assert predictions.groupby(["variant", "part_id"]).size().eq(2016).all()
     assert predictions.score.between(0, 1).all()
     assert predictions[KEYS].merge(data[KEYS], on=KEYS, how="left", indicator=True)._merge.eq("both").all()
-    assert actions.groupby(["variant", "rule"]).part_id.nunique().eq(6).all()
+    assert actions.groupby(["variant", "rule"]).part_id.nunique().eq(data.part_id.nunique()).all()
     assert actions.groupby(["variant", "rule", "part_id"]).size().eq(1).all()
     folds = report["fold_metrics"]
     metrics = ["AP", "Precision_at_5", "LogLoss", "Brier", "fit_s", "predict_s"]
@@ -337,30 +349,30 @@ def combine_reports(data, variants):
         successes=("success", "sum"), excess_pct=("excess_pct", "mean"),
         mean_force_n=(FORCE, "mean"), fallbacks=("fallback", "sum"),
     )
-    learning = report["learning"].groupby(["variant", "train_part_count", "test_part"])[
-        ["train_AP", "test_AP", "AP_gap"]
-    ].mean().groupby(level=[0, 1]).mean()
     summary = summary.join(selections.xs("min_force", level="rule"))
-    summary = summary.join(learning.xs(5, level="train_part_count"))
-    summary["test_AP_delta_4_to_5"] = (learning.xs(5, level="train_part_count").test_AP
-                                      - learning.xs(4, level="train_part_count").test_AP)
+    learning = report["learning"]
+    summary = summary.join(learning.loc[learning.full_train].groupby("variant")[
+        ["train_AP", "test_AP", "AP_gap"]
+    ].mean())
     pooled = pd.DataFrame.from_dict({
         variant: _probability_metrics(block.y_true, block.score)
         for variant, block in predictions.groupby("variant")
     }, orient="index").add_prefix("pooled_")
     summary = summary.join(pooled)
-    summary["curve_reading_ru"] = [
-        ("AP на новых формах растёт" if delta > .005 else
-         "AP на новых формах снижается" if delta < -.005 else "AP на новых формах близка к плато")
-        for delta in summary["test_AP_delta_4_to_5"]
-    ]
     report["comparison"] = summary.sort_values(["successes", "excess_pct", "AP_mean"],
                                                ascending=[False, True, False]).reset_index()
     report["policy_summary"] = selections.reset_index()
+    cohorts = actions.assign(cohort=np.where(actions.part_id.isin(HISTORICAL_PARTS),
+                                             "historical_parts", "new_parts"))
+    report["policy_by_cohort"] = cohorts.groupby(["variant", "rule", "cohort"], as_index=False).agg(
+        parts=("part_id", "size"), successes=("success", "sum"),
+        success_rate=("success", "mean"), excess_pct=("excess_pct", "mean"),
+    )
     baseline = []
-    for part, test in data.groupby("part_id"):
-        probability = data.loc[data.part_id.ne(part), "success"].mean()
-        baseline.append(dict(part_id=part, train_probability=probability,
+    for row in folds.drop_duplicates("part_id").itertuples():
+        test = data.loc[data.part_id.eq(row.part_id)]
+        probability = row.train_prevalence
+        baseline.append(dict(part_id=row.part_id, train_probability=probability,
                              random_expected_success=test.success.mean(),
                              **_probability_metrics(test.success, np.full(len(test), probability))))
     report["baselines"] = pd.DataFrame(baseline)

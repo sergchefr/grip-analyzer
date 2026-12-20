@@ -7,6 +7,25 @@ import xml.etree.ElementTree as ET
 
 import cadquery as cq
 
+
+def convert_step_models(sources, output, *, density=1000, mass=None, skip_existing=False):
+    value = density if mass is None else mass
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("Mass or density must be finite and positive")
+    output.mkdir(parents=True, exist_ok=True)
+    for source in sources:
+        target = output / source.stem
+        if target.exists():
+            if skip_existing and (target / "model.urdf").is_file():
+                continue
+            raise FileExistsError(f"{target} already exists. Choose a fresh output directory.")
+        with TemporaryDirectory(dir=output) as temp:
+            stage = Path(temp) / "model"
+            stage.mkdir()
+            convert(source, stage, density, mass)
+            stage.rename(target)
+        print(target / "model.urdf")
+
 def vector(values):
     return " ".join(f"{value:.12g}" for value in values)
 
@@ -89,28 +108,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("--out", type=Path, default=Path("data/models"))
+    parser.add_argument("--new-parts", action="store_true",
+                        help="Find part_*.step/.stp in the input directory and skip existing URDFs")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--density", type=float, default=1000, help="kg/m3 (default 1000)")
     group.add_argument("--mass", type=float, help="kg per part, overrides density")
     args = parser.parse_args()
-    value = args.density if args.mass is None else args.mass
-    if not math.isfinite(value) or value <= 0:
-        parser.error("Mass or density must be finite and positive")
-    sources = sorted(args.source.iterdir()) if args.source.is_dir() else [args.source]
+    if args.new_parts:
+        if __package__:
+            from .contour import discover_part_steps
+        else:
+            from contour import discover_part_steps
+
+        if not args.source.is_dir():
+            parser.error("--new-parts requires a STEP directory")
+        sources = discover_part_steps(args.source)
+    else:
+        sources = sorted(args.source.iterdir()) if args.source.is_dir() else [args.source]
     sources = [p for p in sources if p.is_file() and p.suffix.lower() in {".step", ".stp"}]
     if not sources:
         parser.error("No STEP files found")
-    args.out.mkdir(parents=True, exist_ok=True)
-    for source in sources:
-        target = args.out / source.stem
-        if target.exists():
-            parser.error(f"{target} already exists. Choose a fresh --out directory.")
-        with TemporaryDirectory(dir=args.out) as temp:
-            stage = Path(temp) / "model"
-            stage.mkdir()
-            convert(source, stage, args.density, args.mass)
-            stage.rename(target)
-        print(target / "model.urdf")
+    try:
+        convert_step_models(sources, args.out, density=args.density, mass=args.mass,
+                            skip_existing=args.new_parts)
+    except (ValueError, FileExistsError) as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

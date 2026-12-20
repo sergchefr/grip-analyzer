@@ -1,17 +1,36 @@
 """Чтение единственного аналитического датасета grasp_trials.csv без обращения к исходным сериям."""
 from dataclasses import fields
+from itertools import product
 import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from .dataset_storage import TRIAL_KEYS
+
+
+LEGACY_BATCHES = {
+    'batch_20261207_180016_259223',
+    'batch_20261207_180230_725618',
+    'batch_20261207_180313_261615',
+    'batch_20261207_180548_592420',
+}
+
+
+def keep_trial_angle(trials):
+    """Keep the original legacy selection and every requested angle in new runs."""
+    endpoint = np.isclose(trials['inputs.angle_deg'] % 360, 180, atol=1e-8, rtol=0)
+    return ~(endpoint & trials['run_id'].str.split('/').str[0].isin(LEGACY_BATCHES))
+
 
 def load_trial_dataset(path):
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f'Основной датасет не найден: {path}')
-    data = pd.read_csv(path, encoding='utf-8-sig', low_memory=False)
+    exact_columns = ['inputs.angle_deg', 'inputs.force_n_per_jaw']
+    data = pd.read_csv(path, encoding='utf-8-sig', low_memory=False,
+                       dtype=dict.fromkeys(exact_columns, str))
     required = ['part_id', 'run_id', 'inputs.offset_x_m', 'inputs.angle_deg',
                 'inputs.force_n_per_jaw', 'success']
     missing = set(required) - set(data.columns)
@@ -33,7 +52,8 @@ def load_trial_dataset(path):
         raise ValueError('Колонка success должна содержать True/False')
     data['success'] = success.eq('true')
     for column in required[2:5]:
-        data[column] = pd.to_numeric(data[column], errors='raise')
+        data[column] = (data[column].map(float) if column in exact_columns
+                        else pd.to_numeric(data[column], errors='raise'))
         if not np.isfinite(data[column]).all():
             raise ValueError(f'Некорректные числа в {column}')
     data['batch_id'] = data['run_id'].map(lambda value: str(value).rsplit('/', 1)[0])
@@ -64,6 +84,47 @@ def trial_grid(trials):
         result.append(sorted(map(float, values[0])) if values else
                       sorted((pd.to_numeric(trials[observed]) * scale).round(6).unique().tolist()))
     return tuple(result)
+
+
+def complete_run_trials(trials):
+    """Validate each run against its own grid and return keys for complete runs."""
+    complete = []
+    incomplete = []
+    columns = ['inputs.offset_x_m', 'inputs.angle_deg', 'inputs.force_n_per_jaw']
+    grid_columns = ['manifest.offsets_mm', 'manifest.angles_deg', 'manifest.forces_n']
+    for run_id, run in trials.groupby('run_id', sort=False):
+        if run.part_id.nunique() != 1:
+            raise ValueError(f'В серии {run_id} смешаны идентификаторы деталей')
+        if not all(any(isinstance(value, list) for value in run.get(column, []))
+                   for column in grid_columns):
+            raise ValueError(f'В серии {run_id} отсутствует сетка манифеста')
+        offsets, angles, forces = trial_grid(run)
+        if any(len(values) != len(set(values)) for values in (offsets, angles, forces)):
+            raise ValueError(f'В сетке манифеста {run_id} есть дубликаты')
+        expected = set(product(np.round(offsets, 6), angles, forces))
+        observed = run[columns].copy()
+        observed[columns[0]] = (observed[columns[0]] * 1000).round(6)
+        actual = set(observed.itertuples(index=False, name=None))
+        if len(actual) != len(run) or not actual.issubset(expected):
+            raise ValueError(f'В серии {run_id} есть повторы или опыты вне сетки манифеста')
+        if actual == expected:
+            complete.append(run.loc[keep_trial_angle(run), TRIAL_KEYS])
+        else:
+            incomplete.append(run_id)
+    if not complete:
+        raise ValueError('В датасете нет полных серий симуляции')
+    return pd.concat(complete, ignore_index=True), incomplete
+
+
+def part_folds(parts, seed=42):
+    """Split unique part IDs so trial counts cannot split or reorder a group."""
+    from sklearn.model_selection import KFold
+
+    parts = np.array(sorted(set(parts)))
+    folds = len(parts) if len(parts) <= 6 else 5
+    splitter = KFold(n_splits=folds, shuffle=True, random_state=seed)
+    for train, test in splitter.split(parts):
+        yield parts[train], parts[test]
 
 
 def settings_from_trials(trials, root):

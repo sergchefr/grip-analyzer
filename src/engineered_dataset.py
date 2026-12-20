@@ -5,10 +5,14 @@ from collections import Counter
 from math import isfinite
 from numbers import Real
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import numpy as np
 import pandas as pd
+
+if __package__:
+    from .dataset_storage import TRIAL_KEYS, publish_csv
+else:
+    from dataset_storage import TRIAL_KEYS, publish_csv
 
 
 max_rotation_closing_deg = 10.0
@@ -17,7 +21,7 @@ max_sag_mm = 1.0
 max_shift_closing_xy_mm = None
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "processed"
-KEY_COLUMNS = ["part_id", "run_id", "trial_id"]
+KEY_COLUMNS = TRIAL_KEYS
 POSE_COLUMNS = ["grasp_x_part_mm", "grasp_y_part_mm", "grasp_axis_part_deg"]
 SERVICE_COLUMNS = KEY_COLUMNS + POSE_COLUMNS
 RESULT_COLUMNS = [
@@ -289,22 +293,21 @@ def _report_labels(output, diagnostics):
     print(f"Unique rejected held trials: {diagnostics['rejected']}")
 
 
-def main():
-    source_path = DATA_DIR / "dataset_merged.csv"
-    output_path = DATA_DIR / "dataset_engineered.csv"
+def build_dataset(data_dir):
+    source_path = data_dir / "dataset_merged.csv"
+    output_path = data_dir / "dataset_engineered.csv"
     # Token-preserving read for IDs, poses and results, including empty cells.
     source = pd.read_csv(source_path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
     output, diagnostics = migrate(source)
-    with NamedTemporaryFile(dir=DATA_DIR, suffix=".tmp", delete=False) as temporary:
-        temporary_path = Path(temporary.name)
-    try:
-        output.to_csv(temporary_path, index=False, encoding="utf-8")
-        temporary_path.replace(output_path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
-    with (DATA_DIR / "engineered_features.json").open("w", encoding="utf-8") as file:
+    publish_csv(output, output_path, preserve_trials=True)
+    with (data_dir / "engineered_features.json").open("w", encoding="utf-8") as file:
         json.dump(FEATURE_COLUMNS, file, indent=2)
         file.write("\n")
+    return output_path, output, diagnostics
+
+
+def main():
+    output_path, output, diagnostics = build_dataset(DATA_DIR)
     print(f"{output_path}: {len(output)} rows, {len(output.columns)} columns")
     _report_labels(output, diagnostics["labels"])
     print(f"Reasons: {output['reason'].value_counts().to_dict()}")

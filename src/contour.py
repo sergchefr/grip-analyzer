@@ -1,5 +1,6 @@
 from pathlib import Path
 import argparse
+import re
 
 import cadquery as cq
 import numpy as np
@@ -133,6 +134,20 @@ def calculate_contour_properties(contour):
     return area, centroid
 
 
+
+
+def discover_part_steps(directory):
+    """Find part STEP files, preserving the original ID and leading zeros."""
+    parts = {}
+    for path in sorted(Path(directory).iterdir()):
+        stem = path.stem.casefold()
+        if (not path.is_file() or path.suffix.casefold() not in {".step", ".stp"}
+                or not re.fullmatch(r"part_[0-9]+", stem)):
+            continue
+        if stem in parts:
+            raise ValueError(f"Повтор идентификатора модели: {parts[stem].name}, {path.name}")
+        parts[stem] = path
+    return list(parts.values())
 
 
 def load_step_contour(step_path, step=0.5):

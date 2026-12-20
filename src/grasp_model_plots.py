@@ -72,7 +72,7 @@ def plot_complexity(points, directory):
                 ax.set(title=f"{model} · {'веса' if weighted else 'без весов'}",
                        xlabel=caption, ylabel=metric)
         axes[0, 0].legend(fontsize=8)
-        fig.suptitle("Диагностика сложности и итераций на разбиениях 5+1")
+        fig.suptitle("Диагностика сложности и итераций для part_01")
         _show(fig, directory, f"complexity_{metric}")
 
 
