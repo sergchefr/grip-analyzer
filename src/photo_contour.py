@@ -26,6 +26,14 @@ def load_photo_contour(photo_path, min_area=1000):
         Внешний контур детали (N x 2).
     """
 
+    image = read_photo(photo_path, ignore_orientation=False)
+    contours = find_photo_contours(image, min_area)
+    if not contours:
+        raise ValueError("На фотографии не найден контур детали")
+    return image, max(contours, key=lambda contour: cv2.contourArea(contour.astype(np.float32)))
+
+
+def read_photo(photo_path, *, ignore_orientation=True):
     photo_path = Path(photo_path)
 
     if not photo_path.exists():
@@ -33,11 +41,19 @@ def load_photo_contour(photo_path, min_area=1000):
 
     # Чтение изображения с поддержкой Unicode-путей в Windows
     image_data = np.fromfile(str(photo_path), dtype=np.uint8)
-    image = cv2.imdecode(image_data, cv2.IMREAD_COLOR)
+    if not image_data.size:
+        raise ValueError(f"Не удалось загрузить фотографию: {photo_path}")
+    flags = cv2.IMREAD_COLOR
+    if ignore_orientation:
+        flags |= cv2.IMREAD_IGNORE_ORIENTATION
+    image = cv2.imdecode(image_data, flags)
 
     if image is None:
         raise ValueError(f"Не удалось загрузить фотографию: {photo_path}")
+    return image
 
+
+def photo_mask(image):
     # Переводим изображение в оттенки серого
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
 
@@ -47,9 +63,14 @@ def load_photo_contour(photo_path, min_area=1000):
         cv2.THRESH_BINARY + cv2.THRESH_OTSU
     )
 
-    # Находим внешние контуры
+    return binary
+
+
+def find_photo_contours(image, min_area=1000):
+    """Return all significant external contours in local BGR image coordinates."""
+
     contours, _ = cv2.findContours(
-        binary,
+        photo_mask(image),
         cv2.RETR_EXTERNAL,
         cv2.CHAIN_APPROX_NONE
     )
@@ -60,16 +81,7 @@ def load_photo_contour(photo_path, min_area=1000):
         if cv2.contourArea(c) >= min_area
     ]
 
-    if not contours:
-        raise ValueError("На фотографии не найден контур детали")
-
-    # Выбираем самый большой контур
-    contour = max(contours, key=cv2.contourArea)
-
-    # Преобразуем из формата OpenCV в Nx2
-    contour = contour.reshape(-1, 2).astype(float)
-
-    return image, contour
+    return [contour.reshape(-1, 2).astype(float) for contour in contours]
 
 
 
