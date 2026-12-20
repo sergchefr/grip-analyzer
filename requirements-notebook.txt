@@ -4,3 +4,18 @@ ipython==9.19.1
 ipykernel==7.4.0
 nbconvert==7.18.0
 tqdm==4.70.1
+-r requirements.txt
+pandas
+tqdm
+ipykernel
+numpy
+matplotlib
+scikit-learn
+catboost
+xgboost
+nbconvert
+scikit-learn
+jupyter
+cadquery
+torch
+seaborn
