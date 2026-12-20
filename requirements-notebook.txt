@@ -8,3 +8,8 @@ scikit-learn
 catboost
 xgboost
 nbconvert
+scikit-learn
+jupyter
+cadquery
+torch
+seaborn
