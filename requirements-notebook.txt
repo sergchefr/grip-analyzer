@@ -5,9 +5,11 @@ ipykernel
 numpy
 matplotlib
 scikit-learn
-jupyter
-cadquery
-torch
 catboost
 xgboost
 nbconvert
+
+scikit-learn
+jupyter
+cadquery
+torch
