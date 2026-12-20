@@ -1,4 +1,5 @@
--r requirements-notebook.txt
-opencv-python
-pillow
-cadquery
+# Photo inference and STEP geometry.
+-r requirements.txt
+opencv-python==4.13.0.92
+pillow==13.0.0
+cadquery==2.8.0
