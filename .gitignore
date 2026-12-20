@@ -32,3 +32,4 @@ data/processed/*
 # Служебные результаты, таблицы и картинки пересоздаются из основного датасета.
 results/*
 !results/.gitkeep
+!results/baseline.json
