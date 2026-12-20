@@ -1,0 +1,19 @@
+{
+  "model": "XGBoost",
+  "protocol": "merged_features_grouped_by_part_v1",
+  "dataset_sha256": "0e0f56bd420bd6758459dbbbc71f1741b0a0219d3a803269d7a2876a22b5c184",
+  "split": "cv",
+  "folds": 5,
+  "seed": 42,
+  "threshold": 0.5,
+  "parts": 56,
+  "trials": 151057,
+  "tp": 39171,
+  "fp": 8929,
+  "fn": 5470,
+  "tn": 97487,
+  "precision": 0.8143659043659044,
+  "recall": 0.8774669026231491,
+  "approval_rate": 0.318422847004773,
+  "accuracy": 0.9046783664444548
+}

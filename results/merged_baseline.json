@@ -1,0 +1,19 @@
+{
+  "model": "Logistic Regression",
+  "protocol": "merged_features_grouped_by_part_v1",
+  "dataset_sha256": "0e0f56bd420bd6758459dbbbc71f1741b0a0219d3a803269d7a2876a22b5c184",
+  "split": "cv",
+  "folds": 5,
+  "seed": 42,
+  "threshold": 0.5,
+  "parts": 56,
+  "trials": 151057,
+  "tp": 25719,
+  "fp": 8914,
+  "fn": 18922,
+  "tn": 97502,
+  "precision": 0.7426154245950394,
+  "recall": 0.5761295669899867,
+  "approval_rate": 0.22927106986104584,
+  "accuracy": 0.815725189829005
+}
