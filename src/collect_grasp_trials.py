@@ -6,14 +6,17 @@ Nested dictionaries use dotted column names; arrays remain intact (JSON in CSV).
 """
 import json
 import math
-import os
 from pathlib import Path, PureWindowsPath
-from tempfile import NamedTemporaryFile
 import warnings
 import xml.etree.ElementTree as ET
 
 import numpy as np
 import pandas as pd
+
+if __package__:
+    from .dataset_storage import TRIAL_KEYS, publish_csv
+else:
+    from dataset_storage import TRIAL_KEYS, publish_csv
 
 
 # Names from XY projections of data/models_pla50/part_*/visual.obj.
@@ -160,7 +163,8 @@ def export_trials_dataset(root, *, output=None, trials=None):
 
     root — корень проекта или results/grasp_sweep. Если trials передан, сохраняется
     именно этот снимок collect_trials без повторного чтения исходных файлов.
-    CSV заменяется атомарно после завершения записи; исходные файлы не меняются.
+    Основной CSV сохраняет ранее экспортированные опыты, даже если локальных
+    журналов уже нет. Явно заданный output сохраняет переданный снимок.
     """
     project = Path(root).resolve()
     if project.name == 'grasp_sweep':
@@ -168,21 +172,14 @@ def export_trials_dataset(root, *, output=None, trials=None):
     data = collect_trials(root) if trials is None else trials
     if data.empty:
         raise ValueError('Нет завершённых опытов для экспорта в основной датасет')
+    append = output is None and set(TRIAL_KEYS).issubset(data.columns)
     output = Path(output) if output is not None else project / 'data/processed/grasp_trials.csv'
     output = output.resolve()
-    output.parent.mkdir(parents=True, exist_ok=True)
     export = data.copy()
     for column in export:
         export[column] = export[column].map(lambda v: json.dumps(v, ensure_ascii=False)
                                            if isinstance(v, (list, dict)) else v)
-    with NamedTemporaryFile(dir=output.parent, suffix='.tmp', delete=False) as stage:
-        temporary = Path(stage.name)
-    try:
-        export.to_csv(temporary, index=False, encoding='utf-8-sig')
-        os.replace(temporary, output)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return output
+    return publish_csv(export, output, encoding='utf-8-sig', append_trials=append)
 
 
 def main():

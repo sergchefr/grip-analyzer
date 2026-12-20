@@ -9,7 +9,7 @@ import pybullet as p
 
 # ================= НАСТРОЙКИ СИМУЛЯЦИИ =================
 ROOT = Path(__file__).resolve().parents[1]
-MODEL_PATH = ROOT / 'data/models_pla50/part_03/model.urdf'  # Путь к детали
+MODEL_PATH = ROOT / 'data/models_pla50/part_012/model.urdf'  # Путь к детали
 JAW_PATH = ROOT / 'data/gripper/jaw_25x20x4'  # Папка геометрии губки
 
 # Время и физика
