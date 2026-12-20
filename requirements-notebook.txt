@@ -4,3 +4,7 @@ tqdm
 ipykernel
 numpy
 matplotlib
+scikit-learn
+jupyter
+cadquery
+torch
