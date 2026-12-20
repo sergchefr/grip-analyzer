@@ -1,0 +1,2 @@
+-r requirements-notebook.txt
+torch>=2.7

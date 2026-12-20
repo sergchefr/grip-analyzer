@@ -31,7 +31,7 @@ def plot_learning(learning, directory):
     means = grouped.groupby(level=[0, 1]).mean()
     spreads = grouped.groupby(level=[0, 1]).std(ddof=0)
     for metric in ("AP", "LogLoss"):
-        fig, axes = plt.subplots(2, 5, figsize=(18, 7), squeeze=False, layout="constrained")
+        fig, axes = plt.subplots(2, len(MODELS), figsize=(15, 7), squeeze=False, layout="constrained")
         for i, weighted in enumerate((False, True)):
             for ax, model in zip(axes[i], MODELS):
                 variant = f"{model} {'balanced' if weighted else 'plain'}"
@@ -56,7 +56,7 @@ def _curves(ax, means, spreads, metric):
 
 def plot_complexity(points, directory):
     for metric in ("AP", "LogLoss"):
-        fig, axes = plt.subplots(2, 5, figsize=(18, 7), squeeze=False, layout="constrained")
+        fig, axes = plt.subplots(2, len(MODELS), figsize=(15, 7), squeeze=False, layout="constrained")
         for i, weighted in enumerate((False, True)):
             for ax, model in zip(axes[i], MODELS):
                 block = points.loc[points.model.eq(model) & points.weighted.eq(weighted)]
@@ -120,7 +120,7 @@ def plot_actions(actions, directory):
 
 def plot_confusion(folds, directory):
     total = folds.groupby(["weighted", "model"])[["TN", "FP", "FN", "TP"]].sum()
-    fig, axes = plt.subplots(2, 5, figsize=(16, 6), layout="constrained")
+    fig, axes = plt.subplots(2, len(MODELS), figsize=(13, 6), layout="constrained")
     for i, weighted in enumerate((False, True)):
         for ax, model in zip(axes[i], MODELS):
             counts = total.loc[weighted, model].to_numpy().reshape(2, 2)

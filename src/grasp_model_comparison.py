@@ -7,7 +7,7 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 from catboost import CatBoostClassifier
-from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -16,10 +16,11 @@ from sklearn.metrics import (
     log_loss, precision_score, recall_score, roc_auc_score,
 )
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import SplineTransformer, StandardScaler
 from xgboost import XGBClassifier
 
 from src import engineered_dataset as migration
+from src.grasp_policy import choose as _choose, ranking as _ranking
 from src.trial_dataset import complete_run_trials, load_trial_dataset, part_folds
 
 FEATURES = migration.FEATURE_COLUMNS
@@ -32,21 +33,26 @@ AUDIT = ["success_raw", "success", "reason", *MEASURES]
 MODELS = {
     "LogisticRegression": LogisticRegression,
     "RandomForest": RandomForestClassifier,
-    "ExtraTrees": ExtraTreesClassifier,
     "CatBoost": CatBoostClassifier,
     "XGBoost": XGBClassifier,
 }
 BASE_PARAMS = {
     "LogisticRegression": dict(C=1, max_iter=3000),
     "RandomForest": dict(n_estimators=300, min_samples_leaf=2, max_features="sqrt"),
-    "ExtraTrees": dict(n_estimators=300, min_samples_leaf=2, max_features="sqrt"),
     "CatBoost": dict(iterations=300, depth=5, learning_rate=.05, loss_function="Logloss"),
     "XGBoost": dict(n_estimators=300, max_depth=4, learning_rate=.05, objective="binary:logistic"),
+}
+TUNING_CANDIDATES = {
+    "LogisticRegression": ({}, dict(C=.01), dict(C=.1, spline_knots=5)),
+    "RandomForest": ({}, dict(max_depth=16, min_samples_leaf=10),
+                     dict(max_depth=10, min_samples_leaf=20)),
+    "CatBoost": ({}, dict(depth=4, l2_leaf_reg=10), dict(depth=6, l2_leaf_reg=8)),
+    "XGBoost": ({}, dict(max_depth=3, min_child_weight=5, reg_lambda=5),
+                dict(max_depth=5, min_child_weight=5, subsample=.8, colsample_bytree=.8)),
 }
 COMPLEXITY = {
     "LogisticRegression": ("C", [.001, .01, .1, 1, 10, 100]),
     "RandomForest": ("max_depth", [2, 4, 8, 16, None]),
-    "ExtraTrees": ("max_depth", [2, 4, 8, 16, None]),
 }
 METRICS = ["AP", "LogLoss", "Brier"]
 HISTORICAL_PARTS = {f"part_{number:02d}" for number in range(1, 7)}
@@ -96,7 +102,7 @@ def _fit(model, weighted, train, seed, threads, overrides=None):
     y = train.success
     if y.nunique() != 2:
         raise ValueError(f"Training set needs both classes: {train.part_id.unique()}")
-    if model in ("RandomForest", "ExtraTrees", "XGBoost"):
+    if model in ("RandomForest", "XGBoost"):
         params["n_jobs"] = threads
     if model == "CatBoost":
         params.update(thread_count=threads, verbose=False, allow_writing_files=False)
@@ -108,9 +114,13 @@ def _fit(model, weighted, train, seed, threads, overrides=None):
         else:
             params["class_weight"] = "balanced_subsample" if model == "RandomForest" else "balanced"
     steps = [SimpleImputer(strategy="median", keep_empty_features=True)]
+    estimator_params = params.copy()
     if model == "LogisticRegression":
+        knots = estimator_params.pop("spline_knots", None)
+        if knots:
+            steps.append(SplineTransformer(n_knots=knots, degree=2, include_bias=False))
         steps.append(StandardScaler())
-    estimator = MODELS[model](**params)
+    estimator = MODELS[model](**estimator_params)
     pipe = make_pipeline(*steps, estimator)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ConvergenceWarning)
@@ -136,26 +146,9 @@ def _macro_train(train, score):
                          for _, part in frame.groupby("part_id")]).mean().to_dict()
 
 
-def _ranking(features, mode="score"):
-    order = ["score", FORCE] if mode == "score" else [FORCE, "score"]
-    return features.sort_values(
-        [*order, *POSE, "run_id", "trial_id"],
-        ascending=([False, True] if mode == "score" else [True, False]) + [True] * 5,
-    )
-
-
 def _policy_candidates(test, score):
     frame = test[CANDIDATE].assign(score=score)
     return _ranking(frame), _ranking(frame, "force")
-
-
-def _choose(candidates, tau):
-    ranking, by_force = candidates
-    if tau is not None:
-        eligible = by_force.loc[by_force.score.ge(tau)]
-        if not eligible.empty:
-            return eligible.iloc[0], False
-    return ranking.iloc[0], True
 
 
 def _evaluate_action(test, choice):
@@ -222,31 +215,60 @@ def _curve_row(train, test, train_score, test_score):
     )
 
 
-def run_variant(data, model, weighted, seed, threads, thresholds, iteration_points):
+def _select_parameters(model, weighted, train, train_parts, seed, threads, tune):
+    partitions = []
+    for fit_ids, validation_ids in part_folds(train_parts, seed):
+        fit_data = train.loc[train.part_id.isin(fit_ids)]
+        if fit_data.success.nunique() == 2:
+            partitions.append((fit_data, train.loc[train.part_id.isin(validation_ids)]))
+    if not partitions:
+        return {}, [], []
+
+    candidates = TUNING_CANDIDATES[model] if tune else ({},)
+    evaluations, best_key = [], (-np.inf, -np.inf)
+    for overrides in candidates:
+        predictions, metrics = [], []
+        for fit_data, validation in partitions:
+            pipe, *_ = _fit(model, weighted, fit_data, seed, threads, overrides)
+            scores = pd.Series(pipe.predict_proba(validation[FEATURES])[:, 1], index=validation.index)
+            for _, block in validation.groupby("part_id"):
+                score = scores.loc[block.index].to_numpy()
+                predictions.append((block, score))
+                metrics.append(_probability_metrics(block.success, score))
+        mean = pd.DataFrame(metrics).mean()
+        key = (mean.AP if pd.notna(mean.AP) else -np.inf, -mean.LogLoss)
+        evaluations.append(dict(parameters=json.dumps(BASE_PARAMS[model] | overrides, sort_keys=True),
+                                validation_AP=mean.AP, validation_LogLoss=mean.LogLoss))
+        if key > best_key:
+            best_key = key
+            selected = overrides
+            selected_index = len(evaluations) - 1
+            inner = predictions
+
+    for index, row in enumerate(evaluations):
+        row["selected"] = index == selected_index
+    policy_predictions = [(block, _policy_candidates(block, score)) for block, score in inner]
+    return selected, policy_predictions, evaluations
+
+
+def run_variant(data, model, weighted, seed, threads, thresholds, iteration_points, *, tune=True):
     """Evaluate entire held-out parts with bounded outer and inner splits."""
     meta = dict(model=model, weighted=weighted, variant=f"{model} {'balanced' if weighted else 'plain'}")
     folds = list(part_folds(data.part_id, seed))
     smallest_train = min(len(train) for train, _ in folds)
     sizes = sorted({1, smallest_train // 2, smallest_train - 1} - {0})
-    learning, complexity, fits, metrics, predictions, actions = [], [], [], [], [], []
+    learning, complexity, fits, metrics, predictions, actions, tuning = [], [], [], [], [], [], []
 
     for fold, (train_parts, test_parts) in enumerate(folds, 1):
         train = data.loc[data.part_id.isin(train_parts)]
         test = data.loc[data.part_id.isin(test_parts)]
-        pipe, fit_s, params, warning = _fit(model, weighted, train, seed, threads)
+        overrides, inner, evaluations = _select_parameters(model, weighted, train, train_parts, seed, threads, tune)
+        tuning.extend(meta | dict(fold=fold) | row for row in evaluations)
+        pipe, fit_s, params, warning = _fit(model, weighted, train, seed, threads, overrides)
         fits.append(meta | dict(fold=fold, train_parts=",".join(train_parts), fit_s=fit_s,
                                 parameters=params, convergence_warning=warning))
         train_score = pipe.predict_proba(train[FEATURES])[:, 1]
         train_metrics = _probability_metrics(train.success, train_score)
-        inner = []
-        for inner_train_ids, inner_test_ids in part_folds(train_parts, seed):
-            inner_train = train.loc[train.part_id.isin(inner_train_ids)]
-            if inner_train.success.nunique() != 2:
-                continue
-            inner_pipe, *_ = _fit(model, weighted, inner_train, seed, threads)
-            for _, block in train.loc[train.part_id.isin(inner_test_ids)].groupby("part_id"):
-                score = inner_pipe.predict_proba(block[FEATURES])[:, 1]
-                inner.append((block, _policy_candidates(block, score)))
         tau, tau_reason = _tune_tau(inner, thresholds) if inner else (None, "no_inner_fits")
 
         learning_models = []
@@ -254,7 +276,7 @@ def run_variant(data, model, weighted, seed, threads, thresholds, iteration_poin
         for size in sizes:
             subset = train.loc[train.part_id.isin(shuffled[:size])]
             if subset.success.nunique() == 2:
-                small, *_ = _fit(model, weighted, subset, seed, threads)
+                small, *_ = _fit(model, weighted, subset, seed, threads, overrides)
                 learning_models.append((subset, small, small.predict_proba(subset[FEATURES])[:, 1]))
 
         for part, block in test.groupby("part_id"):
@@ -292,22 +314,24 @@ def run_variant(data, model, weighted, seed, threads, thresholds, iteration_poin
             if not demo.empty:
                 curve = _curve_row(train, demo, train_score, pipe.predict_proba(demo[FEATURES])[:, 1])
                 complexity.extend(_complexity(model, weighted, train, demo, pipe, curve, params, warning,
-                                              seed, threads, iteration_points, meta))
+                                              seed, threads, iteration_points, meta, overrides))
 
     return {"fits": pd.DataFrame(fits), "learning": pd.DataFrame(learning),
             "complexity": pd.DataFrame(complexity), "fold_metrics": pd.DataFrame(metrics),
-            "predictions": pd.concat(predictions, ignore_index=True), "actions": pd.DataFrame(actions)}
+            "predictions": pd.concat(predictions, ignore_index=True), "actions": pd.DataFrame(actions),
+            "tuning": pd.DataFrame(tuning)}
 
 
-def _complexity(model, weighted, train, test, base, curve, params, warning, seed, threads, iterations, meta):
+def _complexity(model, weighted, train, test, base, curve, params, warning, seed, threads, iterations, meta, overrides):
     rows = []
     if model in COMPLEXITY:
         param, values = COMPLEXITY[model]
         for index, value in enumerate(values):
-            if BASE_PARAMS[model].get(param) == value:
+            if (BASE_PARAMS[model] | overrides).get(param) == value:
                 row, fitted, settings, message = curve, base, params, warning
             else:
-                fitted, _, settings, message = _fit(model, weighted, train, seed, threads, {param: value})
+                settings_override = overrides | {param: value}
+                fitted, _, settings, message = _fit(model, weighted, train, seed, threads, settings_override)
                 row = _curve_row(train, test, fitted.predict_proba(train[FEATURES])[:, 1],
                                  fitted.predict_proba(test[FEATURES])[:, 1])
             n_iter = fitted[-1].n_iter_.max() if model == "LogisticRegression" else np.nan

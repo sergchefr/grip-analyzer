@@ -2,7 +2,6 @@ from pathlib import Path
 import argparse
 import re
 
-import cadquery as cq
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -160,6 +159,16 @@ def load_step_contour(step_path, step=0.5):
     Координаты возвращаются в миллиметрах.
     """
 
+    top = load_step_top_face(step_path)
+    contour_xy = sample_wire(top.outerWire(), step=step)[:, :2]
+    area, centroid = calculate_contour_properties(contour_xy)
+    return contour_xy - centroid, centroid, area
+
+
+def load_step_top_face(step_path):
+    """Return the planar CAD face, including its inner wires."""
+    import cadquery as cq
+
     step_path = Path(step_path)
 
     if not step_path.exists():
@@ -192,27 +201,7 @@ def load_step_contour(step_path, step=0.5):
             "Верхняя грань должна быть плоской и горизонтальной"
         )
 
-    # Получаем внешний контур
-    outer_wire = top.outerWire()
-
-    # Дискретизируем контур
-    contour_3d = sample_wire(
-        outer_wire,
-        step=step
-    )
-
-    # Оставляем координаты XY без смещения
-    contour_xy = contour_3d[:, :2]
-
-    # Рассчитываем площадь и центр тяжести по контуру
-    area, centroid = calculate_contour_properties(contour_xy)
-
-    # Переносим начало координат в центр тяжести
-    contour_xy = contour_xy - centroid
-
-    return contour_xy, centroid, area
-
-
+    return top
 
 
 def transform_contour(contour, offset_x=0.0, offset_y=0.0, angle_deg=0.0):

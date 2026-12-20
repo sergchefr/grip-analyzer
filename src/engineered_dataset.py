@@ -117,7 +117,8 @@ def _jaw_features(profile, side_sign):
     return features, effective, diagnostics
 
 
-def compute_features(upper, lower, *, area_mm2, center_part_mm, axis_part_deg, force_n_per_jaw):
+def compute_features(upper, lower, *, area_mm2, center_part_mm, axis_part_deg, force_n_per_jaw,
+                     effective_normals=None):
     """Return one feature row and diagnostic counts without reading files.
 
     Each jaw is an array of shape (25, 5) in PROFILE_FIELDS order, with
@@ -157,6 +158,8 @@ def compute_features(upper, lower, *, area_mm2, center_part_mm, axis_part_deg, f
         directions.append(normal)
         diagnostics.update(counts)
     u, l = directions
+    if effective_normals is not None:
+        effective_normals.extend(directions)
     if np.isfinite(directions).all():
         values["normal_opposition"] = np.clip(-np.dot(u, l), -1, 1)
         values["ejection_score"] = abs(u[0] + l[0]) / 2
