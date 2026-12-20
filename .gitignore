@@ -32,3 +32,7 @@ data/processed/*
 results/*
 !results/.gitkeep
 !results/baseline.json
+!results/merged_baseline.json
+!results/random_forest.json
+!results/mlp.json
+!results/xgboost.json

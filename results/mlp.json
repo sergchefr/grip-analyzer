@@ -1,0 +1,19 @@
+{
+  "model": "MLP",
+  "protocol": "merged_features_grouped_by_part_v1",
+  "dataset_sha256": "0e0f56bd420bd6758459dbbbc71f1741b0a0219d3a803269d7a2876a22b5c184",
+  "split": "cv",
+  "folds": 5,
+  "seed": 42,
+  "threshold": 0.5,
+  "parts": 56,
+  "trials": 151057,
+  "tp": 36864,
+  "fp": 8794,
+  "fn": 7777,
+  "tn": 97622,
+  "precision": 0.8073941039905383,
+  "recall": 0.8257879527788357,
+  "approval_rate": 0.30225676400299223,
+  "accuracy": 0.8902996881971706
+}

@@ -55,7 +55,7 @@
 | [random_forest.ipynb](notebooks/random_forest.ipynb) | Обучает Random Forest на `dataset_merged.csv`, по очереди откладывая каждую деталь, и анализирует важность признаков. |
 | [xgboost.ipynb](notebooks/xgboost.ipynb) | Обучает XGBoost на `dataset_merged.csv` и оценивает классификацию на отложенных деталях. |
 | [mlp.ipynb](notebooks/mlp.ipynb) | Обучает полносвязную нейросеть на 256 признаках из `dataset_merged.csv` и оценивает её на отложенных деталях. |
-| [merged_model_comparison.ipynb](notebooks/merged_model_comparison.ipynb) | Сводит сохранённые JSON-метрики baseline, Random Forest, XGBoost и MLP в общую таблицу и строит сравнительные графики. Запускается после этих четырёх экспериментов. |
+| [merged_model_comparison.ipynb](notebooks/merged_model_comparison.ipynb) | Сравнивает baseline, Random Forest, XGBoost и MLP на общих фолдах по деталям. Загружает совместимые JSON-отчёты из `results/` и рассчитывает недостающие метрики по `dataset_merged.csv`. |
 | [grasp_neural_comparison.ipynb](notebooks/grasp_neural_comparison.ipynb) | Сравнивает MLP, Joint 1D CNN и Siamese 1D CNN на паре профилей губок и скалярных признаках. |
 | [grasp_classic_raw_hold_comparison.ipynb](notebooks/grasp_classic_raw_hold_comparison.ipynb) | Проверяет, как замена метки успеха влияет на логистическую регрессию, Random Forest, CatBoost и XGBoost. |
 | [grasp_raw_hold_comparison.ipynb](notebooks/grasp_raw_hold_comparison.ipynb) | Обучает те же три нейросети на исходной метке удержания и сравнивает их с версиями, обученными на строгой метке. |
@@ -124,16 +124,19 @@ python -m venv .venv
 
 ### Классификация отдельных опытов на `merged`
 
-Метрики рассчитаны по всем прогнозам на отложенных деталях. В этих экспериментах оценивали классификацию каждого опыта симуляции. [Сравнение моделей](notebooks/merged_model_comparison.ipynb), [эксперимент без признака усилия](notebooks/random_forest.ipynb)
+Для четырёх моделей использованы все 151 057 опытов и одни и те же пять фолдов по деталям. Метрики рассчитаны по прогнозам на отложенных деталях при пороге 0,5. [Сравнение моделей](notebooks/merged_model_comparison.ipynb)
 
 | Модель | Деталей | Precision | Recall | Accuracy | Доля положительных прогнозов |
 |---|---:|---:|---:|---:|---:|
-| Логистическая регрессия (NumPy, baseline) | 6 | 64,73 % | 60,00 % | 79,87 % | 25,67 % |
 | Логистическая регрессия (NumPy, baseline) | 56 | 74,26 % | 57,61 % | 81,57 % | 22,93 % |
-| Random Forest | 56 | 83,10 % | 79,27 % | 89,11 % | 28,19 % |
-| Random Forest без признака усилия | 56 | 66,76 % | 39,51 % | 76,31 % | 17,49 % |
-| MLP | 6 | 79,52 % | 78,43 % | 88,43 % | 27,32 % |
-| XGBoost | 56 | 81,51 % | 87,88 % | 90,52 % | 31,86 % |
+| Random Forest | 56 | 82,68 % | 79,18 % | 88,94 % | 28,30 % |
+| MLP | 56 | 80,74 % | 82,58 % | 89,03 % | 30,23 % |
+| XGBoost | 56 | 81,44 % | 87,75 % | 90,47 % | 31,84 % |
+
+| Дополнительный эксперимент | Деталей | Precision | Recall | Accuracy | Доля положительных прогнозов |
+|---|---:|---:|---:|---:|---:|
+| Логистическая регрессия (NumPy, baseline) | 6 | 64,73 % | 60,00 % | 79,87 % | 25,67 % |
+| [Random Forest без признака усилия](notebooks/random_forest.ipynb) | 56 | 66,76 % | 39,51 % | 76,31 % | 17,49 % |
 
 ### Выбор захвата на `engineered`
 

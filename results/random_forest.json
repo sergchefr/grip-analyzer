@@ -1,0 +1,19 @@
+{
+  "model": "Random Forest",
+  "protocol": "merged_features_grouped_by_part_v1",
+  "dataset_sha256": "0e0f56bd420bd6758459dbbbc71f1741b0a0219d3a803269d7a2876a22b5c184",
+  "split": "cv",
+  "folds": 5,
+  "seed": 42,
+  "threshold": 0.5,
+  "parts": 56,
+  "trials": 151057,
+  "tp": 35345,
+  "fp": 7404,
+  "fn": 9296,
+  "tn": 99012,
+  "precision": 0.826802966151255,
+  "recall": 0.7917609372549899,
+  "approval_rate": 0.2829991327776932,
+  "accuracy": 0.8894457059255778
+}
