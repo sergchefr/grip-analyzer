@@ -1,0 +1,41 @@
+<!doctype html><meta charset="utf-8"><html lang="ru"><title>Кубик · Отбор деталей</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;background:#f4f5f2;color:#182f36;font:15px Arial;max-width:1550px;padding:24px}header,.row{display:flex;align-items:center;gap:10px;justify-content:space-between}h1{font-size:24px;letter-spacing:-.7px}b{font-size:18px}button{border:1px solid #d5dedb;background:white;color:inherit;font:inherit;cursor:pointer;border-radius:8px;padding:10px}button:hover{border-color:#008b7b}button:disabled{opacity:.5;cursor:default}main{display:grid;grid-template-columns:1.2fr 1fr;gap:25px;margin-top:18px}aside{max-height:80vh;overflow:auto}#tiles{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;margin-top:12px}#tiles button{padding:5px;font:13px monospace}svg{display:block;width:100%}.sel{outline:2px solid #007866;outline-offset:-2px}.ok{background:#d6f1e7}.later{background:#ffedc9}article{padding:20px;background:white;border-radius:16px;align-self:start}#large{max-width:min(53vh,100%);margin:8px auto}small{color:#536b72;font-size:13px;line-height:1.6}.primary{background:#006b5f;color:white;border-color:#006b5f}#stats{display:flex;justify-content:space-around;margin:16px 0;text-align:center}.buttons{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}.buttons button{flex:auto}#count{color:#006b5f}progress{accent-color:#007866;width:140px}#tabs{display:flex;gap:4px;flex-wrap:wrap}#tabs button{padding:7px;font-size:14px}#title{font: bold 18px monospace}@media(max-width:850px){main{grid-template-columns:1fr}article{grid-row:1}body{padding:10px}aside{max-height:none}#tiles{grid-template-columns:repeat(4,1fr)}} 
+</style>
+<header><h1>Кубик / Отбор контуров</h1><div><b id="count"></b>　<progress id="bar" max="50"></progress></div></header>
+<main><aside><div id="tabs"></div><div id="tiles"></div></aside>
+<article><div class="row"><button onclick="step(-1)">←</button><span id="title"></span><button onclick="step(1)">→</button></div>
+<center><small id="desc"></small></center><div id="large"></div>
+<center><small>Красная точка — центр масс · Сетка 10 мм · Отрезок — губка JAW_MM мм</small></center>
+<div id="stats"></div><div class="buttons"><button class="primary" onclick="edit('ok')">Принять</button><button onclick="edit('new')">Заменить</button><button onclick="edit('later')">Отложить</button><button id="undo" disabled onclick="edit('undo')">Отменить</button></div>
+<small id="note">Решения сохраняются в batch.json. В approved.csv попадают только принятые контуры.</small></article></main>
+<script>
+let data=BATCH,cur=0,filter='all',busy=false
+const $=id=>document.getElementById(id), names={all:'Все',pending:'На проверке',later:'Отложены',ok:'Приняты'}
+function picture(d,big){
+let a=d.points.map(p=>p[0]),b=d.points.map(p=>p[1]),cx=(Math.max(...a)+Math.min(...a))/2,cy=(Math.max(...b)+Math.min(...b))/2
+let x=cx-60,y=-cy-60
+return '<svg viewBox="'+[x,y,120,120].join(' ')+'">'+(big?'<defs><pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M10 0H0V10" fill="none" stroke="#cfddda" stroke-width=".34"/></pattern></defs><rect x="'+x+'" y="'+y+'" width="120" height="120" fill="url(#grid)"/><path d="M'+(cx-12.5)+' '+(y+116)+'hJAW_MM" stroke="#1b3745" stroke-width="2"/>':'')+'<polygon transform="scale(1 -1)" points="'+d.points.join(' ')+'" fill="#78c9b8" fill-opacity=".72" stroke="#005d56" stroke-width="'+(big?.55:1.5)+'"/><circle r="'+(big?1.4:2.5)+'" fill="#d04630"/></svg>'
+}
+function visible(){return data.map((d,i)=>i).filter(i=>filter=='all'||data[i].status==filter)}
+function step(k){let l=visible();if(!l.length)return;cur=l[(l.indexOf(cur)+k+l.length)%l.length];render();document.querySelector('#tiles .sel')?.scrollIntoView({block:'nearest'})}
+function render(){
+let n=data.filter(d=>d.status=='ok').length,d=data[cur];$('count').textContent=n+' / 50 принято';$('bar').value=n
+$('tabs').innerHTML=Object.entries(names).map(([k,v])=>'<button class="'+(k==filter?'primary':'')+'" onclick="filter=\''+k+'\';cur=visible()[0]??cur;render()">'+v+' '+(k=='all'?50:data.filter(r=>r.status==k).length)+'</button>').join('')
+$('tiles').innerHTML=visible().map(i=>'<button class="'+data[i].status+(i==cur?' sel':'')+'" onclick="cur='+i+';render()">'+picture(data[i],false)+data[i].id.slice(-3)+(data[i].status=='ok'?' ✓':data[i].status=='later'?' …':'')+'</button>').join('')||'Здесь пока нет деталей'
+$('title').textContent=d.id+' · '+d.family
+$('desc').textContent='Версия '+(1+d.rev)+' · '+({ok:'Принята',later:'Отложена',pending:'На проверке'})[d.status]
+$('large').innerHTML=picture(d,true)
+$('stats').innerHTML=[['X × Y, мм',d.width.toFixed(1)+' × '+d.depth.toFixed(1)],['Высота, мм',HEIGHT_MM],['Площадь, мм²',Math.round(d.area)]].map(([l,v])=>'<div><small>'+l+'</small><br><b>'+v+'</b></div>').join('')
+}
+async function edit(act){
+if(busy)return
+if(data[cur].status=='ok'&&act=='new'&&!confirm('Заменить принятую деталь?'))return
+busy=true
+try{let res=await fetch('/edit',{method:'POST',headers:{'X-Key':'TOKEN'},body:JSON.stringify([cur,act])})
+if(!res.ok)throw Error(await res.text());let [i,newdata,h]=await res.json();data=newdata;cur=i;$('undo').disabled=!h
+if(act=='ok'||act=='later'){let seq=data.map((_,j)=>(i+1+j)%50);cur=seq.find(j=>data[j].status=='pending')??seq.find(j=>data[j].status=='later')??i}
+if(!visible().includes(cur))filter='all';render();document.querySelector('#tiles .sel')?.scrollIntoView({block:'nearest'});$('note').textContent=data.every(d=>d.status=='ok')?'Готово! Все 50 контуров сохранены в approved.csv.':'Сохранено · approved.csv обновлён'
+}catch(e){alert(e.message)}finally{busy=false}}
+render()
+</script>
